@@ -1,0 +1,8 @@
+[advisories]
+ignore = [
+    # curve25519-dalek 4.1.3 AVX-512 backend bug only affects nightly x86_64 builds with
+    # avx512ifma+avx512vl. Production host and firmware builds are pinned to stable Rust 1.99.1
+    # (and firmware targets thumbv8m.main-none-eabihf). Upgrading to >=5.1.0 requires a breaking
+    # dalek 3.x / RustCrypto 0.11 migration across vendored third-party crates.
+    "RUSTSEC-2026-0620",
+]
