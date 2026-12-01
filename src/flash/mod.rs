@@ -15,7 +15,7 @@ pub const DEFAULT_FIRMWARE_DIR: &str = "/usr/local/share/pico2-kes-agent/firmwar
 pub const DEFAULT_UF2_FILENAME: &str = "pico2-kes-firmware.signed.uf2";
 
 pub fn default_picotool() -> PathBuf {
-    PathBuf::from("/usr/local/share/pico2-kes-agent/picotool")
+    PathBuf::from("/usr/local/share/pico2-kes-agent/tools/picotool")
 }
 
 pub fn default_staged_uf2() -> PathBuf {

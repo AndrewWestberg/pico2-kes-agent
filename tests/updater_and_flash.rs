@@ -646,3 +646,106 @@ fn flash_cli_namespace_spoof_fails_closed_and_preserves_canary() {
 
     fs::remove_dir_all(&work).unwrap();
 }
+
+#[test]
+fn flash_cli_enforces_otp_policy_flag_guards_and_wipe_confirmation() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    assert_eq!(
+        pico2_kes_agent::flash::default_picotool(),
+        PathBuf::from("/usr/local/share/pico2-kes-agent/tools/picotool")
+    );
+
+    let work = temp_dir("otp-wipe-cli");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+    let unverified_otp = work.join("unverified-otp.json");
+    fs::write(
+        &unverified_otp,
+        br#"{"bootkey0":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&unverified_otp, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_p2kes-flash");
+
+    // Proof 1: "${FLASH_BIN}" otp prepare "${UNVERIFIED_OTP}" (missing --serial, and also with --serial)
+    let out1 = Command::new(bin)
+        .arg("otp")
+        .arg("prepare")
+        .arg(&unverified_otp)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out1.status.success());
+    assert!(
+        String::from_utf8_lossy(&out1.stderr).contains("--serial"),
+        "expected --serial requirement error, got: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    let out1_serial = Command::new(bin)
+        .args(["otp", "--serial", "0123456789abcdef", "prepare"])
+        .arg(&unverified_otp)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out1_serial.status.success());
+    assert!(
+        String::from_utf8_lossy(&out1_serial.stderr).contains("AUTHORIZED_BOOTKEY"),
+        "expected AUTHORIZED_BOOTKEY mismatch error, got: {}",
+        String::from_utf8_lossy(&out1_serial.stderr)
+    );
+
+    // Proof 2: "${FLASH_BIN}" otp lock --raw (and with --serial and after --)
+    let out2 = Command::new(bin)
+        .args(["otp", "lock", "--raw"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out2.status.success());
+    assert!(
+        String::from_utf8_lossy(&out2.stderr).contains("--raw"),
+        "expected unknown option --raw error, got: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+
+    let out2_after_sep = Command::new(bin)
+        .args(["otp", "--serial", "0123456789abcdef", "lock", "--", "--raw"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out2_after_sep.status.success());
+    assert!(
+        String::from_utf8_lossy(&out2_after_sep.stderr).contains("must not start with '-'"),
+        "expected '-' path guard error, got: {}",
+        String::from_utf8_lossy(&out2_after_sep.stderr)
+    );
+
+    // Proof 3: "${FLASH_BIN}" wipe </dev/null (missing --serial, and with --serial without TTY)
+    let out3 = Command::new(bin)
+        .arg("wipe")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out3.status.success());
+    assert!(
+        String::from_utf8_lossy(&out3.stderr).contains("--serial"),
+        "expected --serial requirement error, got: {}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+
+    let out3_serial = Command::new(bin)
+        .args(["wipe", "--serial", "0123456789abcdef"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out3_serial.status.success());
+    assert!(
+        String::from_utf8_lossy(&out3_serial.stderr).contains("TTY confirmation"),
+        "expected TTY confirmation error, got: {}",
+        String::from_utf8_lossy(&out3_serial.stderr)
+    );
+
+    fs::remove_dir_all(&work).unwrap();
+}
