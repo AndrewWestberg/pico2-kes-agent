@@ -32,6 +32,106 @@ fn parse_firmware_args(args: &[String]) -> Result<(Option<PathBuf>, Option<PathB
     Ok((firmware_dir, uf2_path))
 }
 
+fn parse_wipe_args(args: &[String]) -> Result<(String, bool), String> {
+    let mut serial: Option<String> = None;
+    let mut yes = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--serial" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "wipe option --serial requires a value".to_owned())?;
+            if serial.replace(val.clone()).is_some() {
+                return Err("duplicate --serial option for wipe".into());
+            }
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--serial=") {
+            if serial.replace(val.to_owned()).is_some() {
+                return Err("duplicate --serial option for wipe".into());
+            }
+            i += 1;
+        } else if matches!(arg, "--yes" | "-y") {
+            yes = true;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown wipe option: {arg}"));
+        } else {
+            return Err(format!("unexpected wipe argument: {arg}"));
+        }
+    }
+    let serial = serial.ok_or_else(|| "wipe requires --serial <16-hex>".to_owned())?;
+    Ok((serial, yes))
+}
+
+fn parse_otp_args(args: &[String]) -> Result<(String, String, PathBuf), String> {
+    let mut serial: Option<String> = None;
+    let mut stage_flag: Option<String> = None;
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut after_double_dash = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if after_double_dash {
+            positionals.push(arg);
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if arg == "--serial" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "otp option --serial requires a value".to_owned())?;
+            if serial.replace(val.clone()).is_some() {
+                return Err("duplicate --serial option for otp".into());
+            }
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--serial=") {
+            if serial.replace(val.to_owned()).is_some() {
+                return Err("duplicate --serial option for otp".into());
+            }
+            i += 1;
+        } else if arg == "--stage" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "otp option --stage requires a value".to_owned())?;
+            if stage_flag.replace(val.clone()).is_some() {
+                return Err("duplicate --stage option for otp".into());
+            }
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--stage=") {
+            if stage_flag.replace(val.to_owned()).is_some() {
+                return Err("duplicate --stage option for otp".into());
+            }
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown otp option: {arg}"));
+        } else {
+            positionals.push(arg);
+            i += 1;
+        }
+    }
+
+    let (stage, json_str) = if let Some(st) = stage_flag {
+        match positionals.as_slice() {
+            [json] => (st, *json),
+            [] => return Err("otp requires <json_path>".into()),
+            [_, extra, ..] => return Err(format!("unexpected otp argument: {extra}")),
+        }
+    } else {
+        match positionals.as_slice() {
+            [st, json] => ((*st).to_owned(), *json),
+            [] => return Err("otp requires <stage> and <json_path>".into()),
+            [_] => return Err("otp requires <json_path>".into()),
+            [_, _, extra, ..] => return Err(format!("unexpected otp argument: {extra}")),
+        }
+    };
+    let serial = serial.ok_or_else(|| "otp requires --serial <16-hex>".to_owned())?;
+    Ok((serial, stage, PathBuf::from(json_str)))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
@@ -40,7 +140,8 @@ fn main() {
              USAGE:\n  \
              p2kes-flash verify [--firmware-dir DIR] [UF2]\n  \
              p2kes-flash flash [--firmware-dir DIR] [UF2]\n  \
-             p2kes-flash <wipe|otp> [ARGS]\n  \
+             p2kes-flash wipe --serial <HEX> [--yes]\n  \
+             p2kes-flash otp --serial <HEX> <prepare|enable|lock> [--] <OTP_JSON>\n  \
              p2kes-flash --version [--json]"
         );
         return;
@@ -74,12 +175,12 @@ fn main() {
             Ok((None, Some(uf2))) => flash::cmd_flash(&uf2),
             Err(e) => Err(e),
         },
-        "wipe" => flash::picotool::wipe_device(&flash::default_picotool()),
-        "otp" => {
-            let stage = args.get(1).map(String::as_str).unwrap_or("");
-            let json = args.get(2).map(PathBuf::from).unwrap_or_default();
-            flash::picotool::otp_stage(&flash::default_picotool(), stage, &json)
-        }
+        "wipe" => parse_wipe_args(&args[1..]).and_then(|(serial, yes)| {
+            flash::picotool::wipe_device(&flash::default_picotool(), &serial, yes)
+        }),
+        "otp" => parse_otp_args(&args[1..]).and_then(|(serial, stage, json)| {
+            flash::picotool::otp_stage(&flash::default_picotool(), &serial, &stage, &json)
+        }),
         other => Err(format!("unknown subcommand: {other}")),
     };
     if let Err(err) = res {
